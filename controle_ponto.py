@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import time
 from zoneinfo import ZoneInfo
 from fpdf import FPDF
 import gspread
@@ -64,9 +65,23 @@ NOMES_MESES = {
 }
 
 
+def executar_com_retry(funcao, *args, tentativas=4, espera_inicial=1.5, **kwargs):
+    """Executa chamadas à API do Google Sheets com retentativa automática para evitar erro 429/503."""
+    ultimo_erro = None
+    for tentativa in range(tentativas):
+        try:
+            return funcao(*args, **kwargs)
+        except gspread.exceptions.APIError as e:
+            ultimo_erro = e
+            if tentativa < tentativas - 1:
+                time.sleep(espera_inicial * (tentativa + 1))
+            else:
+                raise ultimo_erro
+    raise ultimo_erro
+
+
 def gerar_feriados_padrao_manaus(ano):
     """Retorna lista de feriados nacionais, estaduais (AM) e municipais (Manaus) para o ano."""
-    # Cálculo da Páscoa (Algoritmo de Meeus/Jones/Butcher)
     a = ano % 19
     b = ano // 100
     c = ano % 100
@@ -157,7 +172,7 @@ if not verificar_login():
 
 
 # ==========================================
-# CONEXÃO COM GOOGLE SHEETS
+# CONEXÃO COM GOOGLE SHEETS (COM CACHE E RETRY)
 # ==========================================
 @st.cache_resource
 def conectar_gspread():
@@ -173,35 +188,41 @@ def conectar_gspread():
 @st.cache_resource
 def obter_abas_ponto():
     cliente = conectar_gspread()
-    planilha = cliente.open_by_key(ID_PLANILHA_PONTO)
+    planilha = executar_com_retry(cliente.open_by_key, ID_PLANILHA_PONTO)
 
     # 1. Aba principal de registros de ponto
     aba_ponto = planilha.sheet1
-    primeira_linha = aba_ponto.row_values(1)
+    primeira_linha = executar_com_retry(aba_ponto.row_values, 1)
     if not primeira_linha:
-        aba_ponto.update(values=[COLUNAS_PONTO], range_name="A1")
+        executar_com_retry(aba_ponto.update, values=[COLUNAS_PONTO], range_name="A1")
 
     # 2. Aba de Feriados (cria automaticamente se não existir)
     try:
-        aba_feriados = planilha.worksheet("Feriados")
+        aba_feriados = executar_com_retry(planilha.worksheet, "Feriados")
     except gspread.exceptions.WorksheetNotFound:
-        aba_feriados = planilha.add_worksheet(title="Feriados", rows=300, cols=6)
-        aba_feriados.update(values=[COLUNAS_FERIADOS], range_name="A1")
+        aba_feriados = executar_com_retry(
+            planilha.add_worksheet, title="Feriados", rows=300, cols=6
+        )
+        executar_com_retry(
+            aba_feriados.update, values=[COLUNAS_FERIADOS], range_name="A1"
+        )
 
-    primeira_fer = aba_feriados.row_values(1)
+    primeira_fer = executar_com_retry(aba_feriados.row_values, 1)
     if not primeira_fer:
-        aba_feriados.update(values=[COLUNAS_FERIADOS], range_name="A1")
+        executar_com_retry(
+            aba_feriados.update, values=[COLUNAS_FERIADOS], range_name="A1"
+        )
 
     return aba_ponto, aba_feriados
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=300, show_spinner=False)
 def carregar_lista_industrias():
     try:
         cliente = conectar_gspread()
-        planilha_cli = cliente.open_by_key(ID_PLANILHA_CLIENTES)
-        aba_cli = planilha_cli.worksheet("Clientes")
-        valores = aba_cli.get_all_values()
+        planilha_cli = executar_com_retry(cliente.open_by_key, ID_PLANILHA_CLIENTES)
+        aba_cli = executar_com_retry(planilha_cli.worksheet, "Clientes")
+        valores = executar_com_retry(aba_cli.get_all_values)
         if len(valores) <= 1:
             return []
         df_cli = pd.DataFrame(valores[1:], columns=valores[0])
@@ -214,9 +235,10 @@ def carregar_lista_industrias():
         return []
 
 
+@st.cache_data(ttl=25, show_spinner=False)
 def carregar_registros_ponto():
     aba_ponto, _ = obter_abas_ponto()
-    valores = aba_ponto.get_all_values()
+    valores = executar_com_retry(aba_ponto.get_all_values)
     if len(valores) <= 1:
         return pd.DataFrame(columns=COLUNAS_PONTO)
     df = pd.DataFrame(valores[1:], columns=valores[0]).astype(str)
@@ -228,16 +250,21 @@ def carregar_registros_ponto():
 
 def salvar_registros_completos(df):
     aba_ponto, _ = obter_abas_ponto()
-    aba_ponto.clear()
+    executar_com_retry(aba_ponto.clear)
     dados_lista = [COLUNAS_PONTO] + df[COLUNAS_PONTO].values.tolist()
-    aba_ponto.update(
-        values=dados_lista, range_name="A1", value_input_option="USER_ENTERED"
+    executar_com_retry(
+        aba_ponto.update,
+        values=dados_lista,
+        range_name="A1",
+        value_input_option="USER_ENTERED",
     )
+    carregar_registros_ponto.clear()
 
 
+@st.cache_data(ttl=60, show_spinner=False)
 def carregar_feriados():
     _, aba_feriados = obter_abas_ponto()
-    valores = aba_feriados.get_all_values()
+    valores = executar_com_retry(aba_feriados.get_all_values)
     if len(valores) <= 1:
         return pd.DataFrame(columns=COLUNAS_FERIADOS)
     df = pd.DataFrame(valores[1:], columns=valores[0]).astype(str)
@@ -249,11 +276,15 @@ def carregar_feriados():
 
 def salvar_feriados_completos(df):
     _, aba_feriados = obter_abas_ponto()
-    aba_feriados.clear()
+    executar_com_retry(aba_feriados.clear)
     dados_lista = [COLUNAS_FERIADOS] + df[COLUNAS_FERIADOS].values.tolist()
-    aba_feriados.update(
-        values=dados_lista, range_name="A1", value_input_option="USER_ENTERED"
+    executar_com_retry(
+        aba_feriados.update,
+        values=dados_lista,
+        range_name="A1",
+        value_input_option="USER_ENTERED",
     )
+    carregar_feriados.clear()
 
 
 def formatar_horas(horas_float):
@@ -368,7 +399,6 @@ def calcular_resumo_diario(df_registros, mapa_feriados=None):
                 falta_atraso = 0.0
             else:
                 diff = horas_trab - jornada_padrao
-                # Tolerância de 10 minutos (CLT art. 58 § 1º)
                 if abs(diff) <= (10 / 60.0):
                     extra_util = 0.0
                     falta_atraso = 0.0
@@ -581,6 +611,9 @@ mapa_feriados_ativos = dict(
     zip(df_feriados_geral["Data"], df_feriados_geral["Descrição"])
 )
 
+# Carrega uma única vez por execução para evitar estourar cota da API do Google Sheets
+df_registros_geral = carregar_registros_ponto()
+
 c_top1, c_top2, c_top3 = st.columns([4, 2.5, 1])
 with c_top1:
     st.title("Controle de Ponto - Equipe")
@@ -663,10 +696,9 @@ with abas[0]:
             placeholder="Ex: Fábrica Distrito Industrial II",
         )
 
-    df_ponto_hoje = carregar_registros_ponto()
-    minhas_hoje = df_ponto_hoje[
-        (df_ponto_hoje["Funcionário"] == usuario_atual)
-        & (df_ponto_hoje["Data"] == hoje_str)
+    minhas_hoje = df_registros_geral[
+        (df_registros_geral["Funcionário"] == usuario_atual)
+        & (df_registros_geral["Data"] == hoje_str)
     ]
 
     batidas_feitas = minhas_hoje["Tipo Batida"].tolist()
@@ -739,9 +771,12 @@ with abas[0]:
                 ]
 
                 aba_ponto, _ = obter_abas_ponto()
-                aba_ponto.append_row(
-                    nova_linha, value_input_option="USER_ENTERED"
+                executar_com_retry(
+                    aba_ponto.append_row,
+                    nova_linha,
+                    value_input_option="USER_ENTERED",
                 )
+                carregar_registros_ponto.clear()
                 st.success(
                     f"Ponto registrado! **{tipo_batida}** às **{agora_registro.strftime('%H:%M')}** em **{local_final}**."
                 )
@@ -766,8 +801,9 @@ with abas[0]:
 # ==========================================
 with abas[1]:
     st.subheader("Meu Histórico de Ponto")
-    df_todos = carregar_registros_ponto()
-    meus_regs = df_todos[df_todos["Funcionário"] == usuario_atual].copy()
+    meus_regs = df_registros_geral[
+        df_registros_geral["Funcionário"] == usuario_atual
+    ].copy()
 
     if meus_regs.empty:
         st.info("Você ainda não possui registros de ponto.")
@@ -846,9 +882,11 @@ if perfil_atual == "Gestor":
     # ==========================================
     with abas[2]:
         if st.button("Atualizar Registros da Equipe"):
+            carregar_registros_ponto.clear()
+            carregar_feriados.clear()
             st.rerun()
 
-        df_geral = carregar_registros_ponto()
+        df_geral = df_registros_geral.copy()
 
         if df_geral.empty:
             st.info("Nenhum registro de ponto lançado pela equipe ainda.")
@@ -1084,7 +1122,7 @@ if perfil_atual == "Gestor":
     # ==========================================
     with abas[3]:
         st.subheader("Editar ou Excluir Batida Registrada")
-        df_manut = carregar_registros_ponto()
+        df_manut = df_registros_geral.copy()
 
         if df_manut.empty:
             st.info("Nenhuma batida registrada para editar ou excluir.")
@@ -1290,7 +1328,12 @@ if perfil_atual == "Gestor":
                     "",
                     obs_aj.strip(),
                 ]
-                aba_p.append_row(linha_aj, value_input_option="USER_ENTERED")
+                executar_com_retry(
+                    aba_p.append_row,
+                    linha_aj,
+                    value_input_option="USER_ENTERED",
+                )
+                carregar_registros_ponto.clear()
                 st.success("Lançamento registrado com sucesso!")
                 st.rerun()
 
@@ -1303,7 +1346,6 @@ if perfil_atual == "Gestor":
             "Qualquer dia cadastrado nesta aba será tratado automaticamente como **Feriado**: se algum funcionário trabalhar nessa data, 100% das horas serão contabilizadas como Hora Extra."
         )
 
-        # Importação automática com 1 clique
         with st.expander(
             "Importar Automaticamente Feriados Oficiais de Manaus / AM / Brasil",
             expanded=True,
@@ -1322,7 +1364,7 @@ if perfil_atual == "Gestor":
                 f"Importar Feriados de {ano_importar} (Nacional + AM + Manaus)",
                 type="primary",
             ):
-                df_fer_atual = carregar_feriados()
+                df_fer_atual = df_feriados_geral.copy()
                 datas_existentes = set(df_fer_atual["Data"].tolist())
                 lista_padrao = gerar_feriados_padrao_manaus(int(ano_importar))
 
@@ -1378,7 +1420,7 @@ if perfil_atual == "Gestor":
                 if not desc_fer_nova.strip():
                     st.error("Informe a descrição do feriado.")
                 else:
-                    df_fer_atual = carregar_feriados()
+                    df_fer_atual = df_feriados_geral.copy()
                     dt_nova_str = data_fer_nova.strftime("%d/%m/%Y")
                     if dt_nova_str in df_fer_atual["Data"].tolist():
                         st.warning(
@@ -1389,7 +1431,8 @@ if perfil_atual == "Gestor":
                         id_f_novo = datetime.now(FUSO_MANAUS).strftime(
                             "%Y%m%d%H%M%S%f"
                         )[:16]
-                        aba_fer_sheet.append_row(
+                        executar_com_retry(
+                            aba_fer_sheet.append_row,
                             [
                                 id_f_novo,
                                 dt_nova_str,
@@ -1398,6 +1441,7 @@ if perfil_atual == "Gestor":
                             ],
                             value_input_option="USER_ENTERED",
                         )
+                        carregar_feriados.clear()
                         st.success(
                             f"Feriado '{desc_fer_nova.strip()}' ({dt_nova_str}) cadastrado!"
                         )
@@ -1405,7 +1449,7 @@ if perfil_atual == "Gestor":
 
         st.divider()
         st.markdown("#### Feriados Cadastrados na Planilha")
-        df_fer_lista = carregar_feriados()
+        df_fer_lista = df_feriados_geral.copy()
         if df_fer_lista.empty:
             st.info(
                 "Nenhum feriado cadastrado ainda. Use o botão acima para importar os feriados de Manaus, Amazonas e Brasil com 1 clique."
