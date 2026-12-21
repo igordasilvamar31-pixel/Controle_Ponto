@@ -663,6 +663,87 @@ def gerar_pdf_espelho_ponto(
 
     return bytes(pdf.output())
 
+def gerar_pdf_comprovante_batida(
+    id_registro,
+    nome_funcionario,
+    data_str,
+    dia_semana,
+    tipo_batida,
+    hora_str,
+    local_str,
+    lat_str="",
+    lon_str="",
+    obs_str="",
+    nome_empresa="Dielétrica Ltda - Controle de Ponto",
+):
+    """Gera comprovante individual em PDF da batida de ponto (estilo recibo A6)."""
+    import hashlib
+
+    pdf = FPDF(orientation="P", unit="mm", format=(105, 148))
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
+
+    pdf.set_draw_color(180, 180, 180)
+    pdf.rect(5, 5, 95, 138)
+
+    pdf.set_xy(8, 9)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(89, 5, texto_seguro_pdf("COMPROVANTE DE REGISTRO DE PONTO"), ln=True, align="C")
+
+    pdf.set_font("Helvetica", "", 8)
+    pdf.cell(89, 4, texto_seguro_pdf(nome_empresa), ln=True, align="C")
+    pdf.ln(3)
+
+    pdf.line(8, pdf.get_y(), 97, pdf.get_y())
+    pdf.ln(3)
+
+    campos = [
+        ("Código Registro:", str(id_registro)),
+        ("Colaborador:", str(nome_funcionario)),
+        ("Data:", f"{data_str} ({dia_semana})"),
+        ("Horário (Manaus):", str(hora_str)),
+        ("Evento / Batida:", str(tipo_batida)),
+        ("Local / Cliente:", str(local_str)[:42]),
+    ]
+    if lat_str and lon_str:
+        campos.append(("Coordenadas GPS:", f"{lat_str}, {lon_str}"))
+    if obs_str:
+        campos.append(("Validação / Obs.:", str(obs_str)[:42]))
+
+    for rotulo, valor in campos:
+        pdf.set_x(8)
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.cell(33, 5.5, texto_seguro_pdf(rotulo))
+        pdf.set_font("Helvetica", "", 8)
+        pdf.cell(56, 5.5, texto_seguro_pdf(valor), ln=True)
+
+    pdf.ln(3)
+    pdf.line(8, pdf.get_y(), 97, pdf.get_y())
+    pdf.ln(3)
+
+    assinatura_base = f"{id_registro}|{nome_funcionario}|{data_str}|{hora_str}|{tipo_batida}|{lat_str}|{lon_str}"
+    codigo_hash = hashlib.sha256(assinatura_base.encode("utf-8")).hexdigest()[:24].upper()
+
+    pdf.set_x(8)
+    pdf.set_font("Helvetica", "B", 7.5)
+    pdf.cell(89, 4, texto_seguro_pdf("Código de Autenticidade (SHA-256):"), ln=True, align="C")
+    pdf.set_x(8)
+    pdf.set_font("Courier", "B", 7.5)
+    pdf.cell(89, 4.5, codigo_hash, ln=True, align="C")
+
+    pdf.ln(3)
+    pdf.set_x(8)
+    pdf.set_font("Helvetica", "I", 6.8)
+    pdf.multi_cell(
+        89,
+        3.5,
+        texto_seguro_pdf(
+            "Documento emitido eletronicamente como comprovante individual de marcação de ponto."
+        ),
+        align="C",
+    )
+
+    return bytes(pdf.output())
 
 # ==========================================
 # CABEÇALHO E RELÓGIO DE MANAUS
@@ -882,6 +963,18 @@ with abas[0]:
                 st.success(
                     f"Ponto registrado! **{tipo_batida}** às **{agora_registro.strftime('%H:%M')}** em **{local_selecionado}**."
                 )
+                st.session_state["ultimo_comprovante_ponto"] = {
+                    "id": novo_id,
+                    "funcionario": usuario_atual,
+                    "data": agora_registro.strftime("%d/%m/%Y"),
+                    "dia_sem": dia_sem,
+                    "tipo": tipo_batida,
+                    "hora": agora_registro.strftime("%H:%M"),
+                    "local": local_selecionado,
+                    "lat": lat_str,
+                    "lon": lon_str,
+                    "obs": obs_final,
+                }
                 st.rerun()
             except Exception as e:
                 st.error(f"Erro ao salvar ponto: {e}")
@@ -944,9 +1037,45 @@ with abas[0]:
                 st.success(
                     f"Ponto registrado! **{tipo_batida}** às **{agora_registro.strftime('%H:%M')}** em **{local_final}**."
                 )
+                st.session_state["ultimo_comprovante_ponto"] = {
+                    "id": novo_id,
+                    "funcionario": usuario_atual,
+                    "data": agora_registro.strftime("%d/%m/%Y"),
+                    "dia_sem": dia_sem,
+                    "tipo": tipo_batida,
+                    "hora": agora_registro.strftime("%H:%M"),
+                    "local": local_selecionado,
+                    "lat": lat_str,
+                    "lon": lon_str,
+                    "obs": obs_final,
+                }
                 st.rerun()
-            except Exception as e:
+             except Exception as e:
                 st.error(f"Erro ao salvar ponto: {e}")
+
+    comp = st.session_state.get("ultimo_comprovante_ponto")
+    if comp and comp.get("funcionario") == usuario_atual and comp.get("data") == hoje_str:
+        pdf_comp_bytes = gerar_pdf_comprovante_batida(
+            id_registro=comp["id"],
+            nome_funcionario=comp["funcionario"],
+            data_str=comp["data"],
+            dia_semana=comp["dia_sem"],
+            tipo_batida=comp["tipo"],
+            hora_str=comp["hora"],
+            local_str=comp["local"],
+            lat_str=comp["lat"],
+            lon_str=comp["lon"],
+            obs_str=comp["obs"],
+        )
+        nome_arq_comp = f"Comprovante_Ponto_{comp['data'].replace('/', '-')}_{comp['hora'].replace(':', 'h')}.pdf"
+        st.download_button(
+            label=f"Baixar Comprovante da Batida ({comp['tipo']} - {comp['hora']}) em PDF",
+            data=pdf_comp_bytes,
+            file_name=nome_arq_comp,
+            mime="application/pdf",
+            type="secondary",
+            use_container_width=True,
+        )
 
     st.divider()
     st.markdown(f"### Suas batidas de hoje ({hoje_str})")
