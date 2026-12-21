@@ -241,39 +241,36 @@ def carregar_dados_clientes_gps():
         if len(valores) <= 1:
             return {}
 
-        cabecalho_limpo = [str(c).strip() for c in valores[0]]
-        df_cli = pd.DataFrame(valores[1:], columns=cabecalho_limpo)
-
-        col_nome = next((c for c in df_cli.columns if c.lower() == "nome cliente"), None)
-        col_lat = next((c for c in df_cli.columns if c.lower() == "latitude"), None)
-        col_lon = next((c for c in df_cli.columns if c.lower() == "longitude"), None)
-        col_raio = next((c for c in df_cli.columns if "raio" in c.lower()), None)
-
-        if not col_nome:
-            return {}
+        cabecalho = [str(c).strip().lower() for c in valores[0]]
+        idx_nome = cabecalho.index("nome cliente") if "nome cliente" in cabecalho else 2
+        idx_lat = cabecalho.index("latitude") if "latitude" in cabecalho else 5
+        idx_lon = cabecalho.index("longitude") if "longitude" in cabecalho else 6
+        idx_raio = next((i for i, c in enumerate(cabecalho) if "raio" in c), 7)
 
         mapa = {}
-        for _, r in df_cli.iterrows():
-            nome = str(r.get(col_nome, "")).strip()
+        for linha in valores[1:]:
+            if len(linha) <= idx_nome:
+                continue
+            nome = str(linha[idx_nome]).strip()
             if not nome:
                 continue
 
-            lat_s = str(r.get(col_lat, "") if col_lat else "").strip().replace(",", ".")
-            lon_s = str(r.get(col_lon, "") if col_lon else "").strip().replace(",", ".")
-            raio_s = str(r.get(col_raio, "250") if col_raio else "250").strip().replace(",", ".")
+            raw_lat = str(linha[idx_lat]).strip().replace(",", ".") if len(linha) > idx_lat else ""
+            raw_lon = str(linha[idx_lon]).strip().replace(",", ".") if len(linha) > idx_lon else ""
+            raw_raio = str(linha[idx_raio]).strip().replace(",", ".") if len(linha) > idx_raio else "250"
 
-            lat_s = "".join(ch for ch in lat_s if ch in "-0123456789.")
-            lon_s = "".join(ch for ch in lon_s if ch in "-0123456789.")
-            raio_s = "".join(ch for ch in raio_s if ch in "0123456789.")
+            raw_lat = "".join(ch for ch in raw_lat if ch in "-0123456789.")
+            raw_lon = "".join(ch for ch in raw_lon if ch in "-0123456789.")
+            raw_raio = "".join(ch for ch in raw_raio if ch in "0123456789.")
 
             try:
-                lat_v = float(lat_s) if lat_s else None
-                lon_v = float(lon_s) if lon_s else None
+                lat_v = float(raw_lat) if raw_lat else None
+                lon_v = float(raw_lon) if raw_lon else None
             except ValueError:
                 lat_v, lon_v = None, None
 
             try:
-                raio_v = float(raio_s) if raio_s else 250.0
+                raio_v = float(raw_raio) if raw_raio else 250.0
             except ValueError:
                 raio_v = 250.0
 
@@ -282,8 +279,6 @@ def carregar_dados_clientes_gps():
         return dict(sorted(mapa.items()))
     except Exception as e:
         st.error(f"Erro ao ler coordenadas dos clientes: {e}")
-        st.caption(f"Diagnóstico — Dados lidos da planilha para este cliente: {info_cli}")
-        st.caption(f"Planilha conectada: {ID_PLANILHA_CLIENTES}")
         return {}
 
 def carregar_lista_industrias():
@@ -828,11 +823,11 @@ with abas[0]:
         elif not dentro_do_raio:
             if distancia_atual_m is not None:
                 st.error(
-                    f"Batida bloqueada: você está a {distancia_atual_m:.0f} m do cliente (limite de {raio_limite_m:.0f} m). Aproxime-se do local de serviço para registrar."
+                    f"Batida bloqueada: você está a {distancia_atual_m:.0f} m de '{local_selecionado}' (limite de {raio_limite_m:.0f} m). Aproxime-se do local de serviço para registrar."
                 )
             else:
                 st.error(
-                    f"Batida bloqueada: o cliente '{local_selecionado}' está sem coordenadas GPS válidas na leitura da planilha."
+                    f"Batida bloqueada: '{local_selecionado}' está sem coordenadas GPS válidas na leitura da planilha."
                 )
         elif tipo_batida in batidas_feitas:
             st.warning(
