@@ -1020,7 +1020,7 @@ with abas[0]:
                     usuario_atual,
                     tipo_batida,
                     agora_registro.strftime("%H:%M"),
-                    local_final,
+                    local_selecionado,
                     lat_str,
                     lon_str,
                     link_mapa,
@@ -1035,7 +1035,7 @@ with abas[0]:
                 )
                 carregar_registros_ponto.clear()
                 st.success(
-                    f"Ponto registrado! **{tipo_batida}** às **{agora_registro.strftime('%H:%M')}** em **{local_final}**."
+                    f"Ponto registrado! **{tipo_batida}** às **{agora_registro.strftime('%H:%M')}** em **{local_selecionado}**."
                 )
                 st.session_state["ultimo_comprovante_ponto"] = {
                     "id": novo_id,
@@ -1050,7 +1050,7 @@ with abas[0]:
                     "obs": obs_final,
                 }
                 st.rerun()
-             except Exception as e:
+            except Exception as e:
                 st.error(f"Erro ao salvar ponto: {e}")
 
     comp = st.session_state.get("ultimo_comprovante_ponto")
