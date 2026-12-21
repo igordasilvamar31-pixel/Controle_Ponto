@@ -230,6 +230,21 @@ def obter_abas_ponto():
 
     return aba_ponto, aba_feriados
 
+def converter_coordenada_sheets(valor_str):
+    """Converte coordenadas mesmo que o Google Sheets tenha formatado com milhar (ex: '-3.117.439' -> -3.117439)."""
+    s = "".join(ch for ch in str(valor_str).strip() if ch in "-0123456789.,")
+    if not s:
+        return None
+    s = s.replace(",", ".")
+    if s.count(".") > 1:
+        partes = s.split(".")
+        s = partes[0] + "." + "".join(partes[1:])
+    try:
+        val = float(s)
+        return val if -180.0 <= val <= 180.0 else None
+    except ValueError:
+        return None
+
 @st.cache_data(ttl=120, show_spinner=False)
 def carregar_dados_clientes_gps():
     """Retorna dicionário {Nome Cliente: {'lat': float|None, 'lon': float|None, 'raio': float}}."""
@@ -264,8 +279,8 @@ def carregar_dados_clientes_gps():
             raw_raio = "".join(ch for ch in raw_raio if ch in "0123456789.")
 
             try:
-                lat_v = float(raw_lat) if raw_lat else None
-                lon_v = float(raw_lon) if raw_lon else None
+                 lat_v = converter_coordenada_sheets(raw_lat)
+                 lon_v = converter_coordenada_sheets(raw_lon)
             except ValueError:
                 lat_v, lon_v = None, None
 
