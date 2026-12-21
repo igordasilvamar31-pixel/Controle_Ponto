@@ -230,7 +230,6 @@ def obter_abas_ponto():
 
     return aba_ponto, aba_feriados
 
-
 @st.cache_data(ttl=120, show_spinner=False)
 def carregar_dados_clientes_gps():
     """Retorna dicionário {Nome Cliente: {'lat': float|None, 'lon': float|None, 'raio': float}}."""
@@ -241,27 +240,48 @@ def carregar_dados_clientes_gps():
         valores = executar_com_retry(aba_cli.get_all_values)
         if len(valores) <= 1:
             return {}
-        df_cli = pd.DataFrame(valores[1:], columns=valores[0])
+
+        cabecalho_limpo = [str(c).strip() for c in valores[0]]
+        df_cli = pd.DataFrame(valores[1:], columns=cabecalho_limpo)
+
+        col_nome = next((c for c in df_cli.columns if c.lower() == "nome cliente"), None)
+        col_lat = next((c for c in df_cli.columns if c.lower() == "latitude"), None)
+        col_lon = next((c for c in df_cli.columns if c.lower() == "longitude"), None)
+        col_raio = next((c for c in df_cli.columns if "raio" in c.lower()), None)
+
+        if not col_nome:
+            return {}
+
         mapa = {}
         for _, r in df_cli.iterrows():
-            nome = str(r.get("Nome Cliente", "")).strip()
+            nome = str(r.get(col_nome, "")).strip()
             if not nome:
                 continue
-            lat_s = str(r.get("Latitude", "")).strip().replace(",", ".")
-            lon_s = str(r.get("Longitude", "")).strip().replace(",", ".")
-            raio_s = str(r.get("Raio Permitido (m)", "250")).strip().replace(",", ".")
+
+            lat_s = str(r.get(col_lat, "") if col_lat else "").strip().replace(",", ".")
+            lon_s = str(r.get(col_lon, "") if col_lon else "").strip().replace(",", ".")
+            raio_s = str(r.get(col_raio, "250") if col_raio else "250").strip().replace(",", ".")
+
+            lat_s = "".join(ch for ch in lat_s if ch in "-0123456789.")
+            lon_s = "".join(ch for ch in lon_s if ch in "-0123456789.")
+            raio_s = "".join(ch for ch in raio_s if ch in "0123456789.")
+
             try:
                 lat_v = float(lat_s) if lat_s else None
                 lon_v = float(lon_s) if lon_s else None
             except ValueError:
                 lat_v, lon_v = None, None
+
             try:
                 raio_v = float(raio_s) if raio_s else 250.0
             except ValueError:
                 raio_v = 250.0
+
             mapa[nome] = {"lat": lat_v, "lon": lon_v, "raio": raio_v}
+
         return dict(sorted(mapa.items()))
-    except Exception:
+    except Exception as e:
+        st.error(f"Erro ao ler coordenadas dos clientes: {e}")
         return {}
 
 def carregar_lista_industrias():
