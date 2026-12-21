@@ -760,7 +760,6 @@ with abas[0]:
             "Indústria / Cliente onde está prestando serviço *",
             options=opcoes_local,
         )
-    st.caption(f"Debug GPS lido: {mapa_clientes_gps.get(local_selecionado)}")
     if not lista_industrias:
         st.warning(
             "Nenhum cliente/local encontrado. Cadastre os clientes e a Base/Escritório no sistema de Notas Fiscais e clique em 'Atualizar Clientes'."
