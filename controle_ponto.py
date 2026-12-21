@@ -741,7 +741,6 @@ with abas[0]:
             st.rerun()
 
     mapa_clientes_gps = carregar_dados_clientes_gps()
-    st.caption(f"Debug GPS lido: {mapa_clientes_gps.get(local_selecionado)}")
     lista_industrias = list(mapa_clientes_gps.keys())
 
     opcoes_local = ["-- Selecione a Indústria / Cliente --"] + lista_industrias
@@ -751,7 +750,7 @@ with abas[0]:
             "Indústria / Cliente onde está prestando serviço *",
             options=opcoes_local,
         )
-
+    st.caption(f"Debug GPS lido: {mapa_clientes_gps.get(local_selecionado)}")
     if not lista_industrias:
         st.warning(
             "Nenhum cliente/local encontrado. Cadastre os clientes e a Base/Escritório no sistema de Notas Fiscais e clique em 'Atualizar Clientes'."
