@@ -282,6 +282,8 @@ def carregar_dados_clientes_gps():
         return dict(sorted(mapa.items()))
     except Exception as e:
         st.error(f"Erro ao ler coordenadas dos clientes: {e}")
+        st.caption(f"Diagnóstico — Dados lidos da planilha para este cliente: {info_cli}")
+        st.caption(f"Planilha conectada: {ID_PLANILHA_CLIENTES}")
         return {}
 
 def carregar_lista_industrias():
