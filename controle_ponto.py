@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import math
 import time
 from zoneinfo import ZoneInfo
 from fpdf import FPDF
@@ -79,6 +80,20 @@ def executar_com_retry(funcao, *args, tentativas=4, espera_inicial=1.5, **kwargs
                 raise ultimo_erro
     raise ultimo_erro
 
+def calcular_distancia_metros(lat1, lon1, lat2, lon2):
+    """Calcula a distância em metros entre duas coordenadas GPS."""
+    r = 6371000.0
+    phi1 = math.radians(float(lat1))
+    phi2 = math.radians(float(lat2))
+    dphi = math.radians(float(lat2) - float(lat1))
+    dlambda = math.radians(float(lon2) - float(lon1))
+
+    a = (
+        math.sin(dphi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
+    )
+    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+    return r * c
 
 def gerar_feriados_padrao_manaus(ano):
     """Retorna lista de feriados nacionais, estaduais (AM) e municipais (Manaus) para o ano."""
@@ -216,23 +231,41 @@ def obter_abas_ponto():
     return aba_ponto, aba_feriados
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def carregar_lista_industrias():
+@st.cache_data(ttl=120, show_spinner=False)
+def carregar_dados_clientes_gps():
+    """Retorna dicionário {Nome Cliente: {'lat': float|None, 'lon': float|None, 'raio': float}}."""
     try:
         cliente = conectar_gspread()
         planilha_cli = executar_com_retry(cliente.open_by_key, ID_PLANILHA_CLIENTES)
         aba_cli = executar_com_retry(planilha_cli.worksheet, "Clientes")
         valores = executar_com_retry(aba_cli.get_all_values)
         if len(valores) <= 1:
-            return []
+            return {}
         df_cli = pd.DataFrame(valores[1:], columns=valores[0])
-        if "Nome Cliente" in df_cli.columns:
-            return sorted(
-                [c.strip() for c in df_cli["Nome Cliente"].unique() if c.strip()]
-            )
-        return []
+        mapa = {}
+        for _, r in df_cli.iterrows():
+            nome = str(r.get("Nome Cliente", "")).strip()
+            if not nome:
+                continue
+            lat_s = str(r.get("Latitude", "")).strip().replace(",", ".")
+            lon_s = str(r.get("Longitude", "")).strip().replace(",", ".")
+            raio_s = str(r.get("Raio Permitido (m)", "250")).strip().replace(",", ".")
+            try:
+                lat_v = float(lat_s) if lat_s else None
+                lon_v = float(lon_s) if lon_s else None
+            except ValueError:
+                lat_v, lon_v = None, None
+            try:
+                raio_v = float(raio_s) if raio_s else 250.0
+            except ValueError:
+                raio_v = 250.0
+            mapa[nome] = {"lat": lat_v, "lon": lon_v, "raio": raio_v}
+        return dict(sorted(mapa.items()))
     except Exception:
-        return []
+        return {}
+
+def carregar_lista_industrias():
+    return list(carregar_dados_clientes_gps().keys())
 
 
 @st.cache_data(ttl=25, show_spinner=False)
@@ -677,24 +710,57 @@ with abas[0]:
             "Aguardando permissão de localização (GPS) do celular... Toque em 'Permitir' no aviso do navegador."
         )
 
-    lista_industrias = carregar_lista_industrias()
-    opcoes_local = (
-        ["-- Selecione a Indústria / Cliente --"]
-        + lista_industrias
-        + ["Base / Escritório", "Outro Local (Digitar abaixo)"]
-    )
+    c_cli1, c_cli2 = st.columns([4, 1.2])
+    with c_cli2:
+        st.write("")
+        st.write("")
+        if st.button("Atualizar Clientes", key="btn_atualizar_clientes_ponto", use_container_width=True):
+            carregar_dados_clientes_gps.clear()
+            st.rerun()
 
-    local_selecionado = st.selectbox(
-        "Indústria / Cliente onde está prestando serviço *",
-        options=opcoes_local,
-    )
+    mapa_clientes_gps = carregar_dados_clientes_gps()
+    lista_industrias = list(mapa_clientes_gps.keys())
 
-    local_outro = ""
-    if local_selecionado == "Outro Local (Digitar abaixo)":
-        local_outro = st.text_input(
-            "Digite o nome da Indústria ou Local:",
-            placeholder="Ex: Fábrica Distrito Industrial II",
+    opcoes_local = ["-- Selecione a Indústria / Cliente --"] + lista_industrias
+
+    with c_cli1:
+        local_selecionado = st.selectbox(
+            "Indústria / Cliente onde está prestando serviço *",
+            options=opcoes_local,
         )
+
+    if not lista_industrias:
+        st.warning(
+            "Nenhum cliente/local encontrado. Cadastre os clientes e a Base/Escritório no sistema de Notas Fiscais e clique em 'Atualizar Clientes'."
+        )
+
+    # --- VERIFICAÇÃO EM TEMPO REAL DA DISTÂNCIA (CERCA VIRTUAL) ---
+    dentro_do_raio = False
+    distancia_atual_m = None
+    raio_limite_m = 250.0
+
+    if local_selecionado in mapa_clientes_gps:
+        info_cli = mapa_clientes_gps[local_selecionado]
+        raio_limite_m = info_cli["raio"]
+        if info_cli["lat"] is None or info_cli["lon"] is None:
+            dentro_do_raio = False
+            st.error(
+                f"O local **{local_selecionado}** ainda não possui coordenadas GPS cadastradas na planilha de Clientes. Peça ao gestor para cadastrar o CEP/GPS antes de bater o ponto."
+            )
+        elif gps_ok:
+            distancia_atual_m = calcular_distancia_metros(
+                float(lat_str), float(lon_str), info_cli["lat"], info_cli["lon"]
+            )
+            if distancia_atual_m <= raio_limite_m:
+                dentro_do_raio = True
+                st.info(
+                    f"Distância até **{local_selecionado}**: **{distancia_atual_m:.0f} m** (Dentro do limite permitido de {raio_limite_m:.0f} m)."
+                )
+            else:
+                dentro_do_raio = False
+                st.error(
+                    f"Fora da área permitida! Você está a **{distancia_atual_m:.0f} m** de **{local_selecionado}** (máximo permitido: **{raio_limite_m:.0f} m**)."
+                )
 
     minhas_hoje = df_registros_geral[
         (df_registros_geral["Funcionário"] == usuario_atual)
@@ -729,12 +795,65 @@ with abas[0]:
     if st.button(
         "CONFIRMAR E REGISTRAR PONTO", type="primary", use_container_width=True
     ):
-        local_final = (
-            local_outro.strip()
-            if local_selecionado == "Outro Local (Digitar abaixo)"
-            else local_selecionado
-        )
+        if local_selecionado == "-- Selecione a Indústria / Cliente --":
+            st.error(
+                "Selecione em qual Indústria / Cliente você está antes de bater o ponto."
+            )
+        elif not gps_ok:
+            st.error(
+                "Ative a localização (GPS) do celular e recarregue a página para registrar o ponto no local."
+            )
+        elif not dentro_do_raio:
+            if distancia_atual_m is not None:
+                st.error(
+                    f"Batida bloqueada: você está a {distancia_atual_m:.0f} m do cliente (limite de {raio_limite_m:.0f} m). Aproxime-se do local de serviço para registrar."
+                )
+            else:
+                st.error(
+                    "Batida bloqueada: este cliente está sem coordenadas GPS cadastradas."
+                )
+        elif tipo_batida in batidas_feitas:
+            st.warning(
+                f"Você já registrou '{tipo_batida}' hoje ({hoje_str}). Caso tenha errado, avise o gestor."
+            )
+        else:
+            try:
+                agora_registro = datetime.now(FUSO_MANAUS)
+                dia_sem = DIAS_SEMANA_PT[agora_registro.weekday()]
+                novo_id = agora_registro.strftime("%Y%m%d%H%M%S%f")[:16]
 
+                obs_final = obs_batida.strip()
+                if distancia_atual_m is not None:
+                    tag_dist = f"[GPS: {distancia_atual_m:.0f}m do alvo]"
+                    obs_final = f"{obs_final} {tag_dist}".strip()
+
+                nova_linha = [
+                    novo_id,
+                    agora_registro.strftime("%d/%m/%Y"),
+                    dia_sem,
+                    usuario_atual,
+                    tipo_batida,
+                    agora_registro.strftime("%H:%M"),
+                    local_selecionado,
+                    lat_str,
+                    lon_str,
+                    link_mapa,
+                    obs_final,
+                ]
+
+                aba_ponto, _ = obter_abas_ponto()
+                executar_com_retry(
+                    aba_ponto.append_row,
+                    nova_linha,
+                    value_input_option="USER_ENTERED",
+                )
+                carregar_registros_ponto.clear()
+                st.success(
+                    f"Ponto registrado! **{tipo_batida}** às **{agora_registro.strftime('%H:%M')}** em **{local_selecionado}**."
+                )
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao salvar ponto: {e}")
         if (
             local_selecionado == "-- Selecione a Indústria / Cliente --"
             or not local_final
@@ -746,6 +865,15 @@ with abas[0]:
             st.error(
                 "Ative a localização (GPS) do celular e recarregue a página para registrar o ponto no local."
             )
+        elif local_selecionado in mapa_clientes_gps and not dentro_do_raio:
+            if distancia_atual_m is not None:
+                st.error(
+                    f"Batida bloqueada: você está a {distancia_atual_m:.0f} m do cliente (limite de {raio_limite_m:.0f} m). Aproxime-se do local de serviço para registrar."
+                )
+            else:
+                st.error(
+                    "Batida bloqueada: este cliente está sem coordenadas GPS cadastradas."
+                )
         elif tipo_batida in batidas_feitas:
             st.warning(
                 f"Você já registrou '{tipo_batida}' hoje ({hoje_str}). Caso tenha errado, avise o gestor."
@@ -755,6 +883,11 @@ with abas[0]:
                 agora_registro = datetime.now(FUSO_MANAUS)
                 dia_sem = DIAS_SEMANA_PT[agora_registro.weekday()]
                 novo_id = agora_registro.strftime("%Y%m%d%H%M%S%f")[:16]
+
+                obs_final = obs_batida.strip()
+                if distancia_atual_m is not None:
+                    tag_dist = f"[GPS: {distancia_atual_m:.0f}m do alvo]"
+                    obs_final = f"{obs_final} {tag_dist}".strip()
 
                 nova_linha = [
                     novo_id,
@@ -767,7 +900,7 @@ with abas[0]:
                     lat_str,
                     lon_str,
                     link_mapa,
-                    obs_batida.strip(),
+                    obs_final,
                 ]
 
                 aba_ponto, _ = obter_abas_ponto()
