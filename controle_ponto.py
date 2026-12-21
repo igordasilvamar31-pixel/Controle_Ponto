@@ -741,6 +741,7 @@ with abas[0]:
             st.rerun()
 
     mapa_clientes_gps = carregar_dados_clientes_gps()
+    st.caption(f"Debug GPS lido: {mapa_clientes_gps.get(local_selecionado)}")
     lista_industrias = list(mapa_clientes_gps.keys())
 
     opcoes_local = ["-- Selecione a Indústria / Cliente --"] + lista_industrias
@@ -832,7 +833,7 @@ with abas[0]:
                 )
             else:
                 st.error(
-                    "Batida bloqueada: este cliente está sem coordenadas GPS cadastradas."
+                    f"Batida bloqueada: o cliente '{local_selecionado}' está sem coordenadas GPS válidas na leitura da planilha."
                 )
         elif tipo_batida in batidas_feitas:
             st.warning(
